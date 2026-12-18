@@ -1,6 +1,6 @@
 # Original lab evidence
 
-Selected original screenshot excerpts are cropped and, where necessary, opaquely redacted for public portfolio use. Screenshots containing credentials or unnecessary identifying details were excluded entirely. These excerpts represent the original lab, not a new run of the reconstructed code.
+Selected original screenshot excerpts are cropped and, where necessary, opaquely redacted for public portfolio use. Screenshots containing credentials or unnecessary identifying details were excluded entirely. These excerpts represent the original lab, not a new deployment of the redacted public files.
 
 | Evidence | What it demonstrates |
 | --- | --- |

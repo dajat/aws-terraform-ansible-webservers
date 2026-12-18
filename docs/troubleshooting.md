@@ -2,7 +2,7 @@
 
 ## Objective and approach
 
-Deploy three Amazon Linux 2023 EC2 web servers and an Ansible control node using AWS infrastructure, Terraform and SSH, then install and start NGINX using Ansible. This report documents the issues encountered during the lab and its preceding tool setup exercises. Screenshots substantiate the major findings; some early issues were reported in the troubleshooting discussion rather than captured in the selected evidence.
+Provision three Amazon Linux 2023 EC2 web servers using Terraform, configure a separate Ansible control node and AWS networking, then install and start NGINX using Ansible. The original Terraform state confirms three managed EC2 resources (web1, web2 and web3); the controller and network were configured outside Terraform. This report documents the issues encountered during the lab and its preceding tool setup exercises. Screenshots substantiate the major findings; some early issues were reported in the troubleshooting discussion rather than captured in the selected evidence.
 
 ## 1. Toolchain setup and provisioning
 
@@ -13,7 +13,7 @@ Deploy three Amazon Linux 2023 EC2 web servers and an Ansible control node using
 | macOS: `zsh: command not found: aws` | AWS CLI executable unavailable on the current PATH or installation incomplete | Install the correct macOS AWS CLI package, verify with `aws --version`, then configure authentication and test identity. |
 | Terraform: module not installed | Referenced module dependencies not initialized | Run `terraform init` in the root working directory before planning. |
 | `Invalid required_providers object` | Incorrect provider declaration nesting or syntax | Define the AWS provider source and version inside `terraform.required_providers`. |
-| Invalid AMI identifier (e.g. OS name or malformed ID) / `InvalidAMIID.NotFound` | An AMI ID was malformed, unavailable, obsolete, or not registered in the configured region | Select a valid regional x86_64 Amazon Linux AMI. The reusable implementation resolves the AWS-maintained SSM public parameter rather than hardcoding an old ID. |
+| Invalid AMI identifier (e.g. OS name or malformed ID) / `InvalidAMIID.NotFound` | An AMI ID was malformed, unavailable, obsolete, or not registered in the configured region | Select a valid regional x86_64 Amazon Linux AMI. The original source uses the AMI ID from the lab; verify that it remains available in the selected region before reusing it. |
 | `invalid AWS Region: us-east-1e` | Availability Zone supplied in place of AWS Region | Use `us-east-1` in the provider; use an AZ in the subnet configuration. |
 | `Unsupported`: t3.small in us-east-1e | Instance type unavailable in the requested AZ at that time | Select a supported AZ such as the lab's us-east-1b, or omit explicit AZ selection where appropriate. A subnet is bound to one AZ; an instance in that subnet inherits its AZ. |
 | `FreeTierRestrictionError` (earlier exercise) | Requested configuration was restricted by the account's Free Tier eligibility | Choose an eligible instance or explicitly accept billed resources; verify offerings and costs before applying. |
@@ -28,7 +28,7 @@ Deploy three Amazon Linux 2023 EC2 web servers and an Ansible control node using
 
 **Cause:** The original custom VPC route table contained local routes but no IPv4 default route to an internet gateway. The subnet did not auto-assign a public IPv4 address. Attaching an internet gateway to the VPC alone was insufficient; the subnet route table needed the default route, and the target instance needed a public IP for direct IPv4 internet communication. An edge association is not the ordinary subnet-to-internet route.
 
-**Resolution:** Attached an internet gateway, added the route `0.0.0.0/0 → internet gateway` to the associated subnet route table, and associated an Elastic IP with the Ansible controller. Checked the security group permitted SSH; communication with web nodes could use VPC-local private IPs. In the reusable design, SSH to the controller is restricted to the administrator's /32; SSH to web servers is restricted to the controller's security group.
+**Resolution:** Attached an internet gateway, added the route `0.0.0.0/0 → internet gateway` to the associated subnet route table, and associated an Elastic IP with the Ansible controller. Checked the security group permitted SSH; communication with web nodes could use VPC-local private IPs. For secure reproduction, restrict SSH to the controller to the administrator's IP and SSH to web servers to the controller's security group.
 
 - [Before: route table lacked a default internet route](evidence/01-route-before.png)
 - [After: default route added](evidence/02-route-after.png)
@@ -53,7 +53,7 @@ WebServer3 ansible_host=10.0.0.13
 ansible_user=ec2-user
 ```
 
-The addresses above are illustrative. The reusable Terraform creates an inventory with actual provisioned private IPs. Validate with `ansible-inventory -i inventory.ini --graph` before running a playbook.
+The addresses above are illustrative. The original Terraform does not generate an inventory; obtain private IPs from the EC2 console and replace the sample addresses. Validate with `ansible-inventory -i inventory.ini --graph` before running a playbook.
 
 [Original inventory parse failure](evidence/03-inventory-parse-error.png)
 
@@ -84,7 +84,7 @@ The Python interpreter discovery warning reported Python 3.9; it was information
 
 **Cause:** The original playbook used APT, appropriate for Debian/Ubuntu, on Amazon Linux 2023, which uses DNF. The failed task prevented installation and service start.
 
-**Resolution:** Changed the playbook to `ansible.builtin.dnf` with `update_cache: true`, installed `nginx` with `state: present`, and started the service. The reusable playbook additionally ensures it is enabled at boot.
+**Resolution:** Changed the playbook to `ansible.builtin.dnf` with `update_cache: true`, installed `nginx` with `state: present`, and started the service. The published playbook transcribes the corrected screenshot; WebServer1 was later independently observed as enabled.
 
 - [APT task failures](evidence/06-apt-module-failure.png)
 - [Corrected DNF YAML](evidence/07-corrected-dnf-playbook.png)
@@ -123,19 +123,11 @@ The Python interpreter discovery warning reported Python 3.9; it was information
 | Targeted playbook runs | All three nodes completed with ok=4, changed=2, unreachable=0, failed=0 |
 | NGINX on WebServer1 | Service active/running, enabled, configuration test successful |
 | NGINX on WebServer2 and WebServer3 | Installation and service-start tasks completed successfully |
-| HTTP response and repeated-run idempotency | Not captured in original lab; new validation playbook provides follow-up checks |
+| HTTP response and repeated-run idempotency | Not captured in original lab |
 
 [Original WebServer1 service status](evidence/11-webserver1-nginx-active.png)
 
 The main lesson: isolate the failing layer rather than treating every error as an application bug. Provisioning, routing, authentication, configuration syntax, operating system compatibility, repository access, and service validation are distinct checkpoints.
-
-### Future improvements
-
-- Separate public and private subnets across Availability Zones and use a load balancer for highly available public HTTP(S).
-- Replace forwarded SSH access with a properly configured AWS Systems Manager approach or a dedicated, constrained automation identity.
-- Restrict the gateway endpoint policy to needed repository buckets and actions; use least-privilege AWS roles.
-- Add CI checks (`terraform fmt -check`, `terraform validate`, Ansible syntax check and lint), remote state with encryption/locking, and automated smoke tests.
-- Pin or deliberately update the AMI for production reproducibility rather than automatically replacing servers on AMI changes.
 
 ## References
 

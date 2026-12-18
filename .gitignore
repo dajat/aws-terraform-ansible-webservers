@@ -8,7 +8,7 @@
 *.tfvars.json
 crash.log
 crash.*.log
-# Generated inventory and credentials
+# Local inventory and credentials
 ansible/inventory.ini
 *.pem
 *.key

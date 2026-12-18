@@ -1,166 +1,120 @@
 # AWS Infrastructure Provisioning & Configuration Automation
 
-**AWS EC2 · VPC · Terraform · Ansible · Amazon Linux 2023 · NGINX**
+**AWS · Terraform · Ansible · Amazon Linux 2023 · NGINX**
 
-I built this project to automate EC2 provisioning and consistently configure three web servers using Infrastructure as Code (IaC) and Ansible. Throughout the deployment, I isolated failures across provisioning, networking, authentication, and package management before validating the final configuration.
+I built this project to learn how to create AWS servers automatically with Terraform, then configure them consistently using Ansible. Instead of installing the same software on three servers by hand, I used one playbook to manage them from a central server.
 
-## Business problem
+## What I built
 
-Manually provisioning infrastructure and configuring servers individually introduces configuration drift, inconsistent deployments, and operational overhead. I separated infrastructure provisioning from configuration management to establish a repeatable deployment process and a consistent web server baseline.
+- **Three EC2 web servers:** Virtual machines created by Terraform, each using the t3.small instance type and Amazon Linux 2023.
+- **One Ansible controller:** A separate EC2 instance used to connect to and configure the web servers.
+- **AWS network:** An existing VPC and subnet, with internet gateway routing and Elastic IPs configured through the AWS Console.
+- **S3 gateway endpoint:** Added to resolve package download timeouts on servers without public IPv4 addresses.
+
+Terraform created the three web servers. The VPC, networking changes, controller, and endpoint were managed separately in the lab. The original Terraform state confirms three managed EC2 resources: web1, web2 and web3.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    Mac["Administrator / MacBook"]
+    Mac["My MacBook"]
     IGW["Internet gateway"]
-    S3["Regional S3 package repositories"]
-    subgraph VPC["AWS VPC · us-east-1"]
-        subgraph Subnet["Single subnet · us-east-1b"]
-            C["Ansible controller · Elastic IP"]
-            W1["WebServer1 · private IP"]
-            W2["WebServer2 · private IP"]
-            W3["WebServer3 · private IP"]
+    subgraph VPC["AWS VPC - us-east-1"]
+        subgraph Subnet["Existing subnet - us-east-1b"]
+            A["Ansible controller - Elastic IP"]
+            W1["WebServer1 - NGINX - later assigned Elastic IP"]
+            W2["WebServer2 - NGINX - private IPv4"]
+            W3["WebServer3 - NGINX - private IPv4"]
         end
-        RT["Route table · local + IGW + S3 prefix route"]
-        EP["S3 gateway endpoint"]
+        S3EP["S3 gateway endpoint - added during troubleshooting"]
     end
-    Mac -->|"SSH 22 · admin IP only"| IGW
-    IGW --> C
-    C -->|"SSH 22 / HTTP 80"| W1
-    C -->|"SSH 22 / HTTP 80"| W2
-    C -->|"SSH 22 / HTTP 80"| W3
-    W1 -->|"HTTPS 443"| RT
-    W2 -->|"HTTPS 443"| RT
-    W3 -->|"HTTPS 443"| RT
-    RT --> EP
-    EP --> S3
+    Repos["Amazon Linux package repositories"]
+    Mac -->|"SSH"| IGW
+    IGW --> A
+    A -->|"SSH using private IPs"| W1
+    A -->|"SSH using private IPs"| W2
+    A -->|"SSH using private IPs"| W3
+    W2 -->|"HTTPS package downloads"| S3EP
+    W3 -->|"HTTPS package downloads"| S3EP
+    S3EP --> Repos
 ```
 
-The diagram illustrates the refined, reusable design based on the original lab. The controller has an Elastic IP; the three managed nodes use private IPv4 addresses. A regional S3 gateway endpoint provides package repository connectivity. The single subnet has an internet gateway route, so this is a single-AZ lab rather than a production private-subnet architecture.
+The diagram shows the original lab after the connectivity fixes. WebServer1 was assigned an Elastic IP during troubleshooting; the other two web servers did not require public IP addresses.
 
-## Implementation walkthrough
+## Step 1: Create the web servers with Terraform
 
-### 1. Configure the toolchain and provision EC2 instances
+I installed the AWS CLI and Terraform, configured the AWS provider for the us-east-1 region, and wrote three EC2 resource blocks in main.tf. Each block specifies the server's operating system image (AMI), size, subnet, SSH key pair and name.
 
-I configured the AWS CLI on my Mac, initialized Terraform, and defined resources for the three EC2 web servers. I also used a separate EC2 instance as the Ansible controller. During provisioning, I encountered an invalid AMI, an incorrectly configured AWS region, an unsupported instance type in the selected Availability Zone, and an invalid SSH key pair reference.
-
-I corrected the region to `us-east-1`, selected a compatible subnet and AMI, and replaced the quoted key pair variable with an actual Terraform variable reference.
+I encountered invalid AMI, region, Availability Zone and key pair errors. I corrected the settings, selected the compatible subnet in us-east-1b, and used an unquoted variable reference for the existing key pair.
 
 ```bash
 terraform init
-terraform validate
 terraform plan
 terraform apply
 ```
 
-**Result:** Three EC2 web servers were provisioned successfully.
+**Result:** All three web servers were created. [See provisioning evidence](docs/evidence/13-ec2-servers-provisioned.png).
 
-[EC2 provisioning evidence](docs/evidence/13-ec2-servers-provisioned.png) · [Terraform configuration](terraform/)
+## Step 2: Fix connectivity to the Ansible controller
 
-### 2. Establish network connectivity
+When I attempted to connect to the controller from my MacBook using SSH, the connection timed out. I checked the VPC and discovered that its route table only had local routes. I added the IPv4 default route to the internet gateway and associated an Elastic IP with the controller.
 
-When I attempted to SSH into the Ansible controller, the connection timed out. I examined the VPC subnet and route table and discovered that the IPv4 default route to an internet gateway was missing. I configured the route, associated an Elastic IP with the controller, and ensured SSH connectivity was permitted.
+This provided an internet access path to the controller, subject to the security group allowing SSH.
 
-| Before | After |
-| --- | --- |
-| Local VPC routes only | Default IPv4 route to the internet gateway |
-| Controller lacked a public IPv4 address | Elastic IP associated with the controller |
+[Before: missing internet route](docs/evidence/01-route-before.png) · [After: internet route added](docs/evidence/02-route-after.png)
 
-**Result:** I successfully connected to the Ansible controller from my Mac.
+## Step 3: Install Ansible and configure the inventory
 
-[Route table before](docs/evidence/01-route-before.png) · [Route table after](docs/evidence/02-route-after.png)
-
-### 3. Install Ansible and configure the inventory
-
-I initially attempted to install Ansible from my local macOS terminal. After connecting to EC2 and checking the operating system, I confirmed the controller was running Amazon Linux 2023 and installed Ansible Core using DNF.
+I connected to the controller, confirmed it was running Amazon Linux 2023, and installed Ansible.
 
 ```bash
 cat /etc/os-release
 sudo dnf install ansible-core -y
 ```
 
-I created an INI inventory using the managed nodes' private IP addresses. The first playbook execution failed because of incorrect host-variable syntax. I corrected the inventory to use the `ansible_host` assignment format.
+Ansible uses an inventory file to identify the servers it should manage. My first inventory contained incorrect syntax, which meant Ansible could not find the hosts. I corrected each entry to use a server name followed by an ansible_host variable.
 
-```ini
-[webservers]
-WebServer1 ansible_host=10.0.0.11
-WebServer2 ansible_host=10.0.0.12
-WebServer3 ansible_host=10.0.0.13
+[Inventory syntax error](docs/evidence/03-inventory-parse-error.png) · [Example inventory](ansible/inventory.ini.example)
 
-[webservers:vars]
-ansible_user=ec2-user
-```
+## Step 4: Resolve SSH authentication errors
 
-The addresses above are examples; the reusable implementation generates the inventory from Terraform outputs.
-
-[Inventory parsing failure](docs/evidence/03-inventory-parse-error.png)
-
-### 4. Resolve SSH authentication failures
-
-After correcting the inventory, Ansible reported that all three hosts were unreachable due to public-key authentication failures. Network communication was working, but the controller lacked a usable SSH client identity.
-
-I loaded the key into my local SSH agent, reconnected to the trusted controller with agent forwarding, verified the host fingerprints, and tested connectivity.
+Ansible could reach the web servers, but the SSH keys could not be used to authenticate from the controller. I loaded my private key into the SSH agent on my Mac and reconnected to the trusted controller with SSH agent forwarding. This allowed the controller to use my SSH identity without copying the private key onto EC2.
 
 ```bash
-# On the Ansible controller
 ssh-add -l
 ansible webservers -i inventory.ini -m ping
 ```
 
-**Result:** All three managed nodes returned `pong`, confirming SSH authentication and Python execution.
+**Result:** All three servers returned pong.
 
-[Authentication failure](docs/evidence/04-ssh-authentication-failure.png) · [Successful connectivity test](docs/evidence/05-ansible-ping-success.png)
+[Authentication failure](docs/evidence/04-ssh-authentication-failure.png) · [Successful connectivity](docs/evidence/05-ansible-ping-success.png)
 
-### 5. Correct the Ansible playbook
+## Step 5: Correct the NGINX playbook
 
-The next execution passed fact gathering but failed during the package update because the playbook used APT, which was incompatible with Amazon Linux 2023. I replaced the APT tasks with DNF and configured the NGINX package and service.
+The playbook originally used APT, the package manager commonly used by Ubuntu. My servers were running Amazon Linux 2023, which uses DNF. I replaced the APT tasks with DNF so Ansible could refresh the package cache, install NGINX and start the service.
 
-```yaml
-- name: Install NGINX
-  ansible.builtin.dnf:
-    name: nginx
-    state: present
+[APT error](docs/evidence/06-apt-module-failure.png) · [Corrected playbook screenshot](docs/evidence/07-corrected-dnf-playbook.png) · [Ansible playbook](ansible/playbook.yml)
 
-- name: Ensure NGINX is running
-  ansible.builtin.service:
-    name: nginx
-    state: started
-    enabled: true
-```
+## Step 6: Resolve the package download timeout
 
-**Result:** I resolved the package manager incompatibility. The reusable playbook also ensures service enablement at boot.
-
-[APT failure](docs/evidence/06-apt-module-failure.png) · [Corrected playbook](ansible/playbook.yml)
-
-### 6. Isolate and resolve package repository timeouts
-
-Although the corrected playbook could reach all three servers, the DNF cache refresh stalled on WebServer2 and WebServer3. I isolated the failure by targeting individual hosts and running the package operation directly on WebServer2.
+The corrected playbook stalled while updating the package cache. WebServer1 had a public IPv4 address, but WebServer2 and WebServer3 did not. I tested the DNF package cache directly on WebServer2.
 
 ```bash
 sudo timeout 60s dnf -v makecache --refresh
 echo $?
 ```
 
-The test returned exit code `124`, confirming a timeout. Comparing instance networking revealed that WebServer1 had an Elastic IP while WebServer2 did not. The private-IP-only nodes lacked a working path to their regional package repositories.
+The initial test returned exit code 124, indicating a timeout. I created an S3 gateway endpoint and associated it with the subnet route table. This gave the private-IP-only servers a route to the regional Amazon Linux repositories without adding a public IP to each server.
 
-I created an S3 gateway VPC endpoint and associated it with the subnet route table. Repeating the DNF test returned exit code `0`, confirming successful repository access without requiring a public IP on every managed node.
+**Result:** The package cache refresh succeeded and returned exit code 0.
 
-[DNF timeout](docs/evidence/14-dnf-cache-stalled.png) · [S3 gateway endpoint](docs/evidence/08-s3-endpoint-available.png) · [Successful cache refresh](docs/evidence/09-dnf-cache-success.png)
+[Endpoint available](docs/evidence/08-s3-endpoint-available.png) · [Successful package cache refresh](docs/evidence/09-dnf-cache-success.png)
 
-### 7. Deploy and validate NGINX
+## Step 7: Run the playbook and verify the results
 
-After restoring repository connectivity, I completed the Ansible deployment on the remaining web servers.
+I reran the playbook for the remaining web servers and checked the final deployment results.
 
-```bash
-ansible-playbook -i inventory.ini playbook.yml --limit 'WebServer2,WebServer3'
-```
-
-I reviewed the play recaps for all three hosts and independently verified the NGINX service status on WebServer1.
-
-## Results
-
-| Managed node | Successful tasks | Changed | Unreachable | Failed |
+| Server | Successful tasks | Changed | Unreachable | Failed |
 | --- | ---: | ---: | ---: | ---: |
 | WebServer1 | 4 | 2 | 0 | 0 |
 | WebServer2 | 4 | 2 | 0 | 0 |
@@ -168,30 +122,25 @@ I reviewed the play recaps for all three hosts and independently verified the NG
 
 ![Successful NGINX deployment on WebServer2 and WebServer3](docs/evidence/12-webserver2-3-play-recap.png)
 
-**Outcome:** All three web servers completed the NGINX installation and service-start tasks with zero failed tasks and zero unreachable hosts. WebServer1 was independently verified as active and enabled.
+The Ansible runs successfully installed and started NGINX on all three web servers. I independently verified that the service was active and enabled on WebServer1 using systemctl.
 
 [WebServer1 play recap](docs/evidence/10-webserver1-play-recap.png) · [NGINX service status](docs/evidence/11-webserver1-nginx-active.png)
 
-## Engineering lessons and design improvements
+## Project files
 
-The project reinforced the importance of validating each layer independently: infrastructure provisioning, routing, SSH authentication, inventory parsing, OS compatibility, repository access, and application service health.
+| File | Purpose |
+| --- | --- |
+| [terraform/main.tf](terraform/main.tf) | Original three EC2 resource blocks |
+| [terraform/provider.tf](terraform/provider.tf) | Original AWS provider version and region |
+| [terraform/variables.tf](terraform/variables.tf) | Original key pair variable |
+| [ansible/inventory.ini.example](ansible/inventory.ini.example) | Example of the corrected inventory using illustrative IPs |
+| [ansible/playbook.yml](ansible/playbook.yml) | Transcription of the corrected playbook shown in the lab evidence |
+| [Deployment guide](docs/deployment.md) | How to reproduce the original workflow |
+| [Troubleshooting and RCA](docs/troubleshooting.md) | Errors, diagnostics and fixes |
+| [Screenshot evidence](docs/evidence/README.md) | Redacted evidence from the original project |
 
-I used these findings to inform the reusable infrastructure design in this repository:
+## What I learned
 
-- Regional AMI discovery using SSM Parameter Store rather than hardcoded AMI IDs.
-- Terraform-generated inventory and separate security groups for the controller and managed nodes.
-- Controller-only public IPv4 access, administrator CIDR restriction, encrypted root volumes and required IMDSv2.
-- S3 gateway endpoint routing and a desired-state Ansible playbook.
+This project demonstrated that successfully creating a server does not guarantee that it is reachable or that software can be installed on it. I learned to validate infrastructure provisioning, network routing, SSH authentication, inventory syntax, and application dependencies separately before verifying deployment results. I applied my QA experience in root cause analysis to cloud infrastructure troubleshooting.
 
-For production, I would implement multi-AZ public/private subnets, a TLS-enabled load balancer, constrained automation identities or Systems Manager access, least-privilege IAM and endpoint policies, encrypted remote state with locking, CI-based validation, monitoring and recovery testing.
-
-## Project documentation
-
-- [Terraform infrastructure](terraform/)
-- [Ansible configuration](ansible/)
-- [Deployment runbook](docs/deployment.md)
-- [Troubleshooting and root cause analysis](docs/troubleshooting.md)
-- [Original deployment evidence](docs/evidence/README.md)
-- [Additional validation playbook](ansible/validate.yml)
-
-**Implementation status:** The results document the original deployment. The current Terraform and Ansible files incorporate subsequent design improvements and have not been redeployed or validated with their respective CLIs. HTTP checks and repeat-run idempotency testing are follow-up validation, not recorded original lab results.
+**Source and scope:** The Terraform source is from the original project, with the subnet and key pair name replaced by placeholders and the original incorrect Amazon Linux 2 comment corrected to Amazon Linux 2023. No private keys, state files or credentials are published. The AMI ID is the one used in the original lab; check its availability before reuse. The recorded results are from the original runs, not a new deployment of these public files. No HTTP response or repeat-run idempotency results were recorded.
