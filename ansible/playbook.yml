@@ -1,0 +1,20 @@
+---
+- name: Install and configure NGINX on web servers
+  hosts: webservers
+  become: true
+
+  tasks:
+    - name: Update DNF cache
+      ansible.builtin.dnf:
+        update_cache: true
+
+    - name: Install NGINX
+      ansible.builtin.dnf:
+        name: nginx
+        state: present
+
+    - name: Ensure NGINX is running
+      ansible.builtin.service:
+        name: nginx
+        state: started
+        enabled: true

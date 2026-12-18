@@ -1,0 +1,7 @@
+[webservers]
+WebServer1 ansible_host=10.0.0.11
+WebServer2 ansible_host=10.0.0.12
+WebServer3 ansible_host=10.0.0.13
+
+[webservers:vars]
+ansible_user=ec2-user

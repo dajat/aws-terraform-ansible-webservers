@@ -1,0 +1,5 @@
+aws_region        = "us-east-1"
+availability_zone = "us-east-1b"
+key_name          = "REPLACE_WITH_EXISTING_AWS_KEY_NAME"
+admin_cidr        = "203.0.113.10/32" # Replace with your current public IPv4 /32.
+instance_type     = "t3.small"

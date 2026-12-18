@@ -1,0 +1,23 @@
+# Terraform local state, plans, and secrets
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+!*.tfvars.example
+*.tfvars.json
+crash.log
+crash.*.log
+# Generated inventory and credentials
+ansible/inventory.ini
+*.pem
+*.key
+*.p12
+.env
+.env.*
+.aws/
+.ssh/
+# Editor / OS artifacts
+.DS_Store
+__MACOSX/
+.vscode/
