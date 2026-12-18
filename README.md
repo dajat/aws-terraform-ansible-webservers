@@ -1,16 +1,14 @@
-# AWS EC2 Provisioning & NGINX Configuration with Terraform and Ansible
+# AWS Infrastructure Provisioning & Configuration Automation
 
-Infrastructure as Code (IaC) and configuration management lab demonstrating how to provision AWS EC2 instances, troubleshoot connectivity, and automate NGINX deployment.
+**Terraform · Ansible · AWS EC2 · VPC · Amazon Linux 2023 · NGINX**
 
-**Tools:** AWS EC2, VPC, S3 gateway endpoint, Terraform, Ansible, Linux, SSH, Git
+A reproducible AWS infrastructure design that separates resource provisioning from operating system configuration. Terraform defines the network and compute resources; Ansible manages NGINX across three EC2 instances. The project documents the deployment, failure isolation, corrective actions, and validation of the original environment.
 
-## Business problem
+## Engineering objective
 
-Manually provisioning multiple servers and configuring software on each creates inconsistent environments, longer deployment times, and unnecessary operational risk. In this project, I used Terraform to provision infrastructure and Ansible to configure three web servers consistently, while diagnosing infrastructure, authentication, and configuration failures.
+Reduce configuration drift and manual deployment overhead by defining infrastructure declaratively and applying a consistent configuration baseline to managed hosts. Maintain a controlled administrative access path and provide package repository connectivity without assigning public IPv4 addresses to every web server.
 
 ## Architecture
-
-The following diagram shows the reproducible lab design, which incorporates the lessons learned during troubleshooting.
 
 ```mermaid
 flowchart TD
@@ -39,22 +37,40 @@ flowchart TD
     EP --> S3
 ```
 
-The subnet has an internet gateway route, but the three managed servers do not receive public IPv4 addresses in the reusable design. Only the controller receives an Elastic IP; security groups restrict SSH and HTTP between the controller and managed nodes. The S3 gateway endpoint provides access to regional Amazon Linux repositories without a NAT gateway or public IP on each server.
+The diagram represents the refined, reusable infrastructure design, not an exact snapshot of the original deployment.
 
-## Troubleshooting highlights
+| Design decision | Engineering rationale |
+| --- | --- |
+| Terraform-managed VPC, routing, and EC2 resources | Makes the infrastructure definition reviewable and repeatable |
+| Regional AMI discovery through SSM Parameter Store | Avoids hardcoded, region-dependent AMI IDs; AMI changes require plan review |
+| Dedicated Ansible controller and three private-addressed managed nodes | Centralizes configuration management and limits public exposure |
+| Controller-only Elastic IP and security group restrictions | Limits administrative SSH to an administrator /32 and managed-node SSH/HTTP access to the controller |
+| Regional S3 gateway endpoint | Provides Amazon Linux repository access without a NAT gateway or public IP per managed node |
+| Encrypted root volumes and required IMDSv2 | Establishes a basic EC2 security baseline |
+| Terraform-generated Ansible inventory and desired-state playbook | Aligns inventory with provisioned private IPs and reduces manual configuration errors |
 
-| Issue | Root cause | Resolution |
+**Design constraint:** The implementation uses one subnet with an Internet Gateway route in a single Availability Zone. Managed nodes have no public IPv4 addresses; this is not a multi-AZ, production-ready private-subnet architecture.
+
+## Incident analysis and remediation
+
+The original deployment exposed distinct failures across provisioning, transport, authentication, configuration management, and dependency access.
+
+| Symptom | Root cause | Corrective action |
 | --- | --- | --- |
-| EC2 deployment failed | Invalid AMI, region/AZ, and key pair configuration | Corrected instance parameters and variable references; reusable code retrieves the regional Amazon Linux AMI |
-| SSH connection timed out | Missing internet route and public IPv4 address | Added an internet gateway route and associated an Elastic IP with the controller |
-| Ansible could not identify servers | Invalid INI inventory assignment syntax | Used host aliases with `ansible_host=<private-ip>` |
-| SSH authentication denied | Controller did not have access to the private key via a forwarded agent | Reconnected with SSH agent forwarding and verified host fingerprints |
-| Package installation failed | Ubuntu/Debian APT module used against Amazon Linux 2023 | Replaced APT with DNF |
-| DNF cache task stalled | Private-IP-only web servers lacked a path to regional package repositories | Associated an S3 gateway endpoint with the subnet route table |
+| EC2 launch failure | Invalid regional AMI, AZ selection, or key pair reference | Corrected provider and instance parameters; parameterized AMI and key pair selection |
+| SSH connection timeout | Missing Internet Gateway route and public IPv4 address on the controller | Established the subnet's default route and associated an Elastic IP |
+| Inventory parsing failure | Invalid INI host-variable assignment | Corrected host entries and validated the inventory |
+| SSH public-key authentication failure | No usable forwarded identity on the controller | Restored SSH agent forwarding and verified host fingerprints |
+| Package installation failure | APT module used against Amazon Linux 2023 | Switched configuration management to DNF |
+| DNF cache timeout | Private-IP-only nodes could not reach regional package repositories | Associated an S3 gateway endpoint with the subnet route table |
 
-See the [full troubleshooting and root cause analysis](docs/troubleshooting.md) for preparation issues, diagnostic commands, resolutions, and original evidence.
+**Key diagnostic finding:** Ansible connectivity succeeded while package operations stalled. Isolating the DNF cache refresh on WebServer2 yielded exit code 124 (timeout). After associating the S3 gateway endpoint, the same test returned exit code 0. Targeted playbook execution then completed successfully on WebServer2 and WebServer3.
 
-## Results from the original lab
+[Full root cause analysis](docs/troubleshooting.md) · [Original failure and remediation evidence](docs/evidence/README.md)
+
+## Deployment validation
+
+Observed outcomes from the original lab:
 
 | Managed node | Successful tasks | Changed | Unreachable | Failed |
 | --- | ---: | ---: | ---: | ---: |
@@ -62,20 +78,22 @@ See the [full troubleshooting and root cause analysis](docs/troubleshooting.md) 
 | WebServer2 | 4 | 2 | 0 | 0 |
 | WebServer3 | 4 | 2 | 0 | 0 |
 
-![Original Ansible play recap for WebServer2 and WebServer3](docs/evidence/12-webserver2-3-play-recap.png)
+![Original Ansible deployment recap for WebServer2 and WebServer3](docs/evidence/12-webserver2-3-play-recap.png)
 
-All three nodes returned an Ansible ping response. The playbook completed successfully on WebServer1 and then on WebServer2 and WebServer3. NGINX was confirmed active and enabled on WebServer1 using `systemctl status nginx`. The installation and service-start tasks succeeded on the other two nodes.
+All three managed nodes returned an Ansible ping response. NGINX installation and service-start tasks completed on all three nodes; WebServer1 was independently verified as active and enabled using `systemctl`.
 
-## Repository
+The repository includes additional HTTP 200 and service-state checks in the validation playbook. These checks and a repeat-run idempotency test remain follow-up validation, not recorded original lab results.
 
-- [terraform/](terraform/) — VPC, subnet, routes, gateway endpoint, security groups, four EC2 instances, controller IP and inventory outputs
-- [ansible/](ansible/) — NGINX playbook, example inventory, and additional service/HTTP validation
-- [Deployment guide](docs/deployment.md) — reproduce and clean up the lab
-- [Troubleshooting & RCA](docs/troubleshooting.md) — errors, root causes, and diagnostic methodology
-- [Evidence index](docs/evidence/README.md) — curated screenshots from the original lab, cropped and redacted for public use
+## Implementation and operations
 
-## Lessons learned
+- [Terraform configuration](terraform/) — network, compute, security groups, endpoint, inventory outputs and configurable inputs.
+- [Ansible playbook](ansible/playbook.yml) — DNF cache refresh, NGINX installation and service management.
+- [Validation playbook](ansible/validate.yml) — service health, boot enablement and HTTP checks.
+- [Deployment runbook](docs/deployment.md) — prerequisites, plan review, deployment, validation and resource cleanup.
+- [Troubleshooting and RCA](docs/troubleshooting.md) — diagnostic commands, evidence and preventive controls.
 
-Successful provisioning does not guarantee application readiness. I verified the infrastructure layer first, then network connectivity, SSH authentication, inventory parsing, OS compatibility, package repository access, and finally the application service. This mirrors a QA root-cause-analysis approach applied to cloud infrastructure and DevOps.
+## Production readiness considerations
 
-**Scope:** This is a single-AZ learning lab, not a production or highly available architecture. The included Terraform and Ansible files are reconstructed improvements based on the original project; the original results are documented separately. The new code has not been deployed or validated with the Terraform/Ansible CLI in the authoring environment. HTTP checks and a repeat-run idempotency test are included as follow-up validation, not historical results.
+For a production workload, the design would require separate public and private subnets across Availability Zones, an Application Load Balancer with TLS, a constrained automation identity (or Systems Manager access), least-privilege endpoint/IAM policies, encrypted remote state with locking, and CI-based IaC and configuration validation. A controlled AMI lifecycle, monitoring, and recovery testing would also be necessary.
+
+**Implementation status:** The successful results above come from the original environment. The current Terraform and Ansible files incorporate subsequent design improvements but have not been redeployed or validated with their respective CLIs. No production deployment, availability target, or performance improvement is claimed.
