@@ -135,8 +135,6 @@ The Ansible runs successfully installed and started NGINX on all three web serve
 | [terraform/variables.tf](terraform/variables.tf) | Original key pair variable |
 | [ansible/inventory.ini.example](ansible/inventory.ini.example) | Example of the corrected inventory using illustrative IPs |
 | [ansible/playbook.yml](ansible/playbook.yml) | Transcription of the corrected playbook shown in the lab evidence |
-| [Deployment guide](docs/deployment.md) | How to reproduce the original workflow |
-| [Troubleshooting and RCA](docs/troubleshooting.md) | Errors, diagnostics and fixes |
 | [Screenshot evidence](docs/evidence/README.md) | Redacted evidence from the original project |
 
 ## What I learned
