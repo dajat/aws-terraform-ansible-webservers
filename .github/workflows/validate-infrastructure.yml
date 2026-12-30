@@ -35,7 +35,7 @@ jobs:
         working-directory: terraform
 
   ansible:
-    name: Ansible lint
+    name: Ansible and inventory validation
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -45,6 +45,19 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Check inventory generator syntax
+        run: |
+          bash -n scripts/generate-inventory.sh
+          python - <<'PY'
+          from pathlib import Path
+
+          script = Path("scripts/generate-inventory.sh").read_text(encoding="utf-8")
+          start = script.index("python3 -c '") + len("python3 -c '")
+          end = script.rfind("\\n'")
+          python_source = script[start:end]
+          compile(python_source, "generate-inventory.py", "exec")
+          PY
 
       - name: Install Ansible Lint
         run: python -m pip install --upgrade pip ansible-lint
