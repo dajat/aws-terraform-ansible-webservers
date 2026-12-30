@@ -1,144 +1,118 @@
-# AWS Infrastructure Provisioning & Configuration Automation
+# AWS Terraform + Ansible Web Server Automation
 
 **AWS · Terraform · Ansible · Amazon Linux 2023 · NGINX**
 
-I built this project to learn how to create AWS servers automatically with Terraform, then configure them consistently using Ansible. Instead of installing the same software on three servers by hand, I used one playbook to manage them from a central server.
+This project provisions three EC2 web servers with Terraform and configures NGINX on them with one Ansible playbook. The updated source makes the server configuration repeatable and avoids hardcoded AMI, subnet, region, and security group values.
 
-## What I built
+## Scope and architecture
 
-- **Three EC2 web servers:** Virtual machines created by Terraform, each using the t3.small instance type and Amazon Linux 2023.
-- **One Ansible controller:** A separate EC2 instance used to connect to and configure the web servers.
-- **AWS network:** An existing VPC and subnet, with internet gateway routing and Elastic IPs configured through the AWS Console.
-- **S3 gateway endpoint:** Added to resolve package download timeouts on servers without public IPv4 addresses.
+Terraform manages the three web server EC2 instances. The following remain prerequisites managed outside this Terraform configuration:
 
-Terraform created the three web servers. The VPC, networking changes, controller, and endpoint were managed separately in the lab. The original Terraform state confirms three managed EC2 resources: web1, web2 and web3.
+- An existing VPC and subnet.
+- An existing EC2 key pair.
+- A security group for the web servers.
+- An Ansible controller that can reach the web servers over their private IP addresses.
+- A suitable route to the package repositories. The original lab used an S3 gateway endpoint to resolve package download timeouts for private instances.
 
-## Architecture
+The original lab also configured the controller, VPC routing, Elastic IPs, and S3 gateway endpoint manually. Those resources are not created by this repository.
 
-```mermaid
-flowchart TD
-    Mac["My MacBook"]
-    IGW["Internet gateway"]
-    subgraph VPC["AWS VPC - us-east-1"]
-        subgraph Subnet["Existing subnet - us-east-1b"]
-            A["Ansible controller - Elastic IP"]
-            W1["WebServer1 - NGINX - later assigned Elastic IP"]
-            W2["WebServer2 - NGINX - private IPv4"]
-            W3["WebServer3 - NGINX - private IPv4"]
-        end
-        S3EP["S3 gateway endpoint - added during troubleshooting"]
-    end
-    Repos["Amazon Linux package repositories"]
-    Mac -->|"SSH"| IGW
-    IGW --> A
-    A -->|"SSH using private IPs"| W1
-    A -->|"SSH using private IPs"| W2
-    A -->|"SSH using private IPs"| W3
-    W2 -->|"HTTPS package downloads"| S3EP
-    W3 -->|"HTTPS package downloads"| S3EP
-    S3EP --> Repos
+The default configuration does not assign public IPv4 addresses to the web servers. Allow SSH from the Ansible controller security group rather than opening port 22 to the internet. Add HTTP access only from the clients that need to reach NGINX.
+
+## Prerequisites
+
+- Terraform 1.6 or later.
+- AWS CLI credentials configured through an AWS profile, environment, or IAM role. Do not commit access keys.
+- An existing subnet, EC2 key pair, and security group in the selected region.
+- Python 3 and Ansible on the controller or management host.
+- SSH access from the controller to the web servers.
+- The AWS CLI/identity used by Terraform must be able to read the public Amazon Linux AMI SSM parameter.
+
+## 1. Configure Terraform
+
+From the repository root:
+
+```bash
+cd terraform
+cp terraform.tfvars.example terraform.tfvars
 ```
 
-The diagram shows the original lab after the connectivity fixes. WebServer1 was assigned an Elastic IP during troubleshooting; the other two web servers did not require public IP addresses.
+Edit `terraform.tfvars` with your own region, subnet, key pair, and security group IDs. The example file contains placeholders only.
 
-## Step 1: Create the web servers with Terraform
+The configuration resolves the current Amazon Linux 2023 x86_64 AMI through the public AWS Systems Manager parameter:
 
-I installed the AWS CLI and Terraform, configured the AWS provider for the us-east-1 region, and wrote three EC2 resource blocks in main.tf. Each block specifies the server's operating system image (AMI), size, subnet, SSH key pair and name.
+`/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64`
 
-I encountered invalid AMI, region, Availability Zone and key pair errors. I corrected the settings, selected the compatible subnet in us-east-1b, and used an unquoted variable reference for the existing key pair.
+It creates the three servers with `for_each`, requires IMDSv2, encrypts the root volume, and defaults to private-only instances.
+
+## 2. Validate and provision
+
+Run these commands from the `terraform/` directory:
 
 ```bash
 terraform init
+terraform fmt -check
+terraform validate
 terraform plan
 terraform apply
 ```
 
-**Result:** All three web servers were created. [See provisioning evidence](docs/evidence/13-ec2-servers-provisioned.png).
+Review the plan before applying it. Terraform creates EC2 instances and may incur AWS charges. When finished with the lab, run `terraform destroy` after confirming that the resources are no longer needed.
 
-## Step 2: Fix connectivity to the Ansible controller
+The generated `.terraform.lock.hcl` should be committed after the first successful `terraform init` so the provider package checksums are pinned alongside the exact provider version constraint.
 
-When I attempted to connect to the controller from my MacBook using SSH, the connection timed out. I checked the VPC and discovered that its route table only had local routes. I added the IPv4 default route to the internet gateway and associated an Elastic IP with the controller.
+## 3. Generate the Ansible inventory
 
-This provided an internet access path to the controller, subject to the security group allowing SSH.
-
-[Before: missing internet route](docs/evidence/01-route-before.png) · [After: internet route added](docs/evidence/02-route-after.png)
-
-## Step 3: Install Ansible and configure the inventory
-
-I connected to the controller, confirmed it was running Amazon Linux 2023, and installed Ansible.
+From the repository root:
 
 ```bash
-cat /etc/os-release
-sudo dnf install ansible-core -y
+bash scripts/generate-inventory.sh
 ```
 
-Ansible uses an inventory file to identify the servers it should manage. My first inventory contained incorrect syntax, which meant Ansible could not find the hosts. I corrected each entry to use a server name followed by an ansible_host variable.
-
-[Inventory syntax error](docs/evidence/03-inventory-parse-error.png) · [Example inventory](ansible/inventory.ini.example)
-
-## Step 4: Resolve SSH authentication errors
-
-Ansible could reach the web servers, but the SSH keys could not be used to authenticate from the controller. I loaded my private key into the SSH agent on my Mac and reconnected to the trusted controller with SSH agent forwarding. This allowed the controller to use my SSH identity without copying the private key onto EC2.
+The script reads the `webserver_private_ips` Terraform output and writes `ansible/inventory.ini`. That generated inventory is ignored by Git. You can override the SSH user:
 
 ```bash
-ssh-add -l
-ansible webservers -i inventory.ini -m ping
+ANSIBLE_USER=ec2-user bash scripts/generate-inventory.sh
 ```
 
-**Result:** All three servers returned pong.
+The script requires Terraform outputs to exist and Python 3 to be installed.
 
-[Authentication failure](docs/evidence/04-ssh-authentication-failure.png) · [Successful connectivity](docs/evidence/05-ansible-ping-success.png)
+## 4. Configure the web servers
 
-## Step 5: Correct the NGINX playbook
+Use the SSH agent or your approved key-forwarding method so the controller can authenticate without copying a private key onto the EC2 instances.
 
-The playbook originally used APT, the package manager commonly used by Ubuntu. My servers were running Amazon Linux 2023, which uses DNF. I replaced the APT tasks with DNF so Ansible could refresh the package cache, install NGINX and start the service.
-
-[APT error](docs/evidence/06-apt-module-failure.png) · [Corrected playbook screenshot](docs/evidence/07-corrected-dnf-playbook.png) · [Ansible playbook](ansible/playbook.yml)
-
-## Step 6: Resolve the package download timeout
-
-The corrected playbook stalled while updating the package cache. WebServer1 had a public IPv4 address, but WebServer2 and WebServer3 did not. I tested the DNF package cache directly on WebServer2.
+From the repository root, run:
 
 ```bash
-sudo timeout 60s dnf -v makecache --refresh
-echo $?
+ansible webservers -m ping
+ansible-playbook ansible/playbook.yml
 ```
 
-The initial test returned exit code 124, indicating a timeout. I created an S3 gateway endpoint and associated it with the subnet route table. This gave the private-IP-only servers a route to the regional Amazon Linux repositories without adding a public IP to each server.
+The playbook refreshes DNF metadata, installs NGINX, and ensures the service is enabled and running after reboot.
 
-**Result:** The package cache refresh succeeded and returned exit code 0.
+For an additional validation, run the playbook a second time. Once the hosts are configured, the second run should report no configuration changes. This idempotency check is a recommended next validation; it has not been recorded as a result in the historical lab evidence.
 
-[Endpoint available](docs/evidence/08-s3-endpoint-available.png) · [Successful package cache refresh](docs/evidence/09-dnf-cache-success.png)
+## 5. CI validation
 
-## Step 7: Run the playbook and verify the results
+The GitHub Actions workflow checks Terraform formatting and validation and runs Ansible Lint. It does not create AWS resources or run `terraform apply`.
 
-I reran the playbook for the remaining web servers and checked the final deployment results.
+## Repository layout
 
-| Server | Successful tasks | Changed | Unreachable | Failed |
-| --- | ---: | ---: | ---: | ---: |
-| WebServer1 | 4 | 2 | 0 | 0 |
-| WebServer2 | 4 | 2 | 0 | 0 |
-| WebServer3 | 4 | 2 | 0 | 0 |
-
-![Successful NGINX deployment on WebServer2 and WebServer3](docs/evidence/12-webserver2-3-play-recap.png)
-
-The Ansible runs successfully installed and started NGINX on all three web servers. I independently verified that the service was active and enabled on WebServer1 using systemctl.
-
-[WebServer1 play recap](docs/evidence/10-webserver1-play-recap.png) · [NGINX service status](docs/evidence/11-webserver1-nginx-active.png)
-
-## Project files
-
-| File | Purpose |
+| Path | Purpose |
 | --- | --- |
-| [terraform/main.tf](terraform/main.tf) | Original three EC2 resource blocks |
-| [terraform/provider.tf](terraform/provider.tf) | Original AWS provider version and region |
-| [terraform/variables.tf](terraform/variables.tf) | Original key pair variable |
-| [ansible/inventory.ini.example](ansible/inventory.ini.example) | Example of the corrected inventory using illustrative IPs |
-| [ansible/playbook.yml](ansible/playbook.yml) | Transcription of the corrected playbook shown in the lab evidence |
-| [Screenshot evidence](docs/evidence/README.md) | Redacted evidence from the original project |
+| `terraform/main.tf` | Reusable EC2 resource and current Amazon Linux 2023 AMI lookup |
+| `terraform/provider.tf` | Terraform and AWS provider version constraints |
+| `terraform/variables.tf` | Region, subnet, key pair, security group, and instance inputs |
+| `terraform/outputs.tf` | Instance details and private IPs for Ansible |
+| `terraform/terraform.tfvars.example` | Safe configuration template |
+| `scripts/generate-inventory.sh` | Builds inventory from Terraform outputs |
+| `ansible/playbook.yml` | Idempotent NGINX installation and service configuration |
+| `ansible/inventory.ini.example` | Illustrative static inventory format |
+| `docs/evidence/` | Screenshots from the original lab |
 
-## What I learned
+## Original lab evidence and limitations
 
-This project demonstrated that successfully creating a server does not guarantee that it is reachable or that software can be installed on it. I learned to validate infrastructure provisioning, network routing, SSH authentication, inventory syntax, and application dependencies separately before verifying deployment results. I applied my QA experience in root cause analysis to cloud infrastructure troubleshooting.
+The original lab demonstrated three EC2 instances, Ansible connectivity, NGINX installation, and troubleshooting of routing, SSH agent forwarding, DNF, and package downloads. The recorded play recaps showed four successful tasks, two changed, zero unreachable, and zero failed for each server. NGINX was independently checked with `systemctl` on WebServer1.
 
-**Source and scope:** The Terraform source is from the original project, with the subnet and key pair name replaced by placeholders and the original incorrect Amazon Linux 2 comment corrected to Amazon Linux 2023. No private keys, state files or credentials are published. The AMI ID is the one used in the original lab; check its availability before reuse. The recorded results are from the original runs, not a new deployment of these public files. No HTTP response or repeat-run idempotency results were recorded.
+Those screenshots and results are historical evidence from the original environment. They are not evidence that the updated Terraform configuration has been applied or that the new inventory script and CI workflow have passed in a live AWS environment.
+
+The current Terraform configuration still expects the VPC, subnet, security group, key pair, controller, and routing prerequisites to exist. It is an infrastructure provisioning refactor, not a complete VPC-to-application deployment.
