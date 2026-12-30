@@ -29,11 +29,8 @@ for name, address in sorted(addresses.items()):
         raise SystemExit(f"Missing private IP for {name}.")
     lines.append(f"{name} ansible_host={address}")
 
-lines.extend([
-    "",
-    "[webservers:vars]",
-    f"ansible_user={os.environ.get("ANSIBLE_USER", "ec2-user")}",
-])
+ansible_user = os.environ.get("ANSIBLE_USER", "ec2-user")
+lines.extend(["", "[webservers:vars]", f"ansible_user={ansible_user}"])
 
 output_path = os.environ["OUTPUT_FILE"]
 with open(output_path, "w", encoding="utf-8") as inventory:
