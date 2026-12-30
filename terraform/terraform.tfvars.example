@@ -1,0 +1,9 @@
+aws_region     = "us-east-1"
+subnet_id      = "subnet-REPLACE_WITH_YOUR_PRIVATE_SUBNET"
+key_name       = "REPLACE_WITH_YOUR_EXISTING_KEY_PAIR"
+security_group_ids = [
+  "sg-REPLACE_WITH_YOUR_WEB_SERVER_SECURITY_GROUP"
+]
+
+instance_type               = "t3.small"
+associate_public_ip_address = false
